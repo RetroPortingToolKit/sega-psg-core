@@ -61,8 +61,33 @@ static void sms(void) {
  sega_psg_reset_leftover(s);oracle_sms_reset_leftover();
  sega_psg_advance(s,1);oracle_sms_advance(1);
  int16_t a[512],b[512];CHECK(sega_psg_available(s)==123);
- CHECK(!sega_psg_render_pair(s,a,b,1)&&!sega_psg_rb_save(s,a,sizeof a));
- CHECK(!sega_psg_rb_load(s,a,sizeof a)&&!sega_psg_state_hash(s));
+ CHECK(!sega_psg_render_pair(s,a,b,1));
+ /* Memory rollback: queued output and chip state round-trip into another
+  * instance; both then synthesize identically. Malformed or truncated
+  * blobs are rejected without touching the live instance. */
+ {
+  unsigned char saved[66000],bad[66000];size_t n=sega_psg_rb_save(s,NULL,0);
+  CHECK(n==55+4+123*4&&sega_psg_rb_save(s,saved,sizeof saved)==n&&!sega_psg_rb_save(s,bad,n-1));
+  uint64_t hash=sega_psg_state_hash(s);CHECK(hash);
+  sega_psg *t=sega_psg_create(SEGA_PSG_SMS_GG,3579545);CHECK(t);
+  uint64_t fresh=sega_psg_state_hash(t);CHECK(fresh&&fresh!=hash);
+  memcpy(bad,saved,n);bad[6+12+3]=16;CHECK(!sega_psg_rb_load(t,bad,n));
+  CHECK(!sega_psg_rb_load(t,saved,n-1)&&sega_psg_state_hash(t)==fresh&&!sega_psg_available(t));
+  CHECK(sega_psg_rb_load(t,saved,n)&&sega_psg_state_hash(t)==hash&&sega_psg_available(t)==123);
+  int16_t x[8192*2],y[8192*2];
+  sega_psg_write(t,0xa5);sega_psg_write(t,0x13);sega_psg_advance(t,16*300+9);
+  CHECK(sega_psg_rb_load(t,saved,n)&&sega_psg_state_hash(t)==hash);
+  for(unsigned round=0;round<3;round++){
+   uint8_t v[3]={(uint8_t)(0x80|(round<<5)|5),(uint8_t)(0x90|(round<<5)|round),0xe6};
+   for(unsigned k=0;k<3;k++){sega_psg_write(s,v[k]);sega_psg_write(t,v[k]);}
+   CHECK(sega_psg_write_stereo(s,(uint8_t)(0x5a^round))&&sega_psg_write_stereo(t,(uint8_t)(0x5a^round)));
+   sega_psg_advance(s,16*700+round);sega_psg_advance(t,16*700+round);
+   size_t p=sega_psg_render(s,x,8192),q=sega_psg_render(t,y,8192);
+   CHECK(p==q&&!memcmp(x,y,p*2*sizeof *x)&&sega_psg_state_hash(s)==sega_psg_state_hash(t));
+  }
+  CHECK(sega_psg_rb_load(s,saved,n)&&sega_psg_state_hash(s)==hash);
+  sega_psg_destroy(t);
+ }
  CHECK(sega_psg_available(s)==123);
  CHECK(sega_psg_render(s,a,256)==oracle_sms_render(b,256));CHECK(!memcmp(a,b,246*sizeof *a));
  char x[1024],y[1024]={0};FILE *f=tmpfile();CHECK(f);oracle_sms_dump_state_text(f);
@@ -73,6 +98,6 @@ static void sms(void) {
 }
 int main(void) {
  genesis();sms();
- puts("Qualified PSG API: queued paired rollback, transactional rejection, hash/dump, both clock resets and profile support PASS");
+ puts("Qualified PSG API: queued paired rollback (both profiles), transactional rejection, hash/dump, both clock resets and profile support PASS");
  return 0;
 }

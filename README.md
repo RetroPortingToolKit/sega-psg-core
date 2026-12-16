@@ -47,9 +47,15 @@ Genesis also retains paired filtered/raw drains and memory rollback snapshots
 that include the full undrained output queue and audition buffers. These are
 separate from the drained FILE snapshot contract. Memory loads validate a private
 candidate before replacing live state. Genesis exposes its existing diagnostic
-state hash and text dump. Both profiles support resetting the sub-frame clock
-remainder and their profile-specific text dump; SMS/GG does not implement paired
-drains, memory rollback or state hashing, and those operations return zero.
+state hash and text dump. SMS/GG also supports memory rollback snapshots
+(`sega_psg_rb_save`/`sega_psg_rb_load`): canonical little-endian chip fields,
+the sub-frame clock remainder and the undrained stereo queue, validated in a
+private candidate and with derived mixes rebuilt on load; and a state hash
+(FNV-1a 64 over the same canonical chip fields, queued PCM excluded). These are
+current-build bytes for in-process rollback and same-build save states. Both
+profiles support resetting the sub-frame clock remainder and their
+profile-specific text dump; SMS/GG does not implement paired drains, which
+return zero.
 
 ## Build and validation
 
