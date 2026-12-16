@@ -39,6 +39,10 @@
       "revision": "74e702d00a5bcded7c4c665bf7040f308e3e4c63",
       "files": ["src/sms.c"],
       "contracts": "Cumulative extension retaining SMS/GG sub-frame clock reset and labeled state dump; unsupported Genesis-only operations remain unsupported."
+    },
+    {
+      "files": ["src/sms.c", "tests/qualified_api_test.c"],
+      "contracts": "SMS/GG memory rollback snapshot (canonical chip fields, clock remainder and queued stereo output) with transactional validation, and a canonical state hash, for smsggrecomp save states, rewind and rollback netplay."
     }
   ],
   "changes": [

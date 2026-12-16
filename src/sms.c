@@ -473,6 +473,67 @@ static int instance_load(void *v,FILE *f){
  int ok=psg_load_state(candidate,f)&&valid_context(candidate);
  if(ok)*original=*candidate;free(candidate);return ok;
 }
+/* Memory rollback snapshot: canonical little-endian fields (no struct
+ * padding), the sub-frame remainder and the undrained stereo output queue.
+ * Derived mixes are rebuilt on load, never serialized. The bytes are
+ * current-build data for in-process rollback and same-build save states. */
+#define SMS_RB_FIXED 55u
+static uint8_t *rb_put(uint8_t *o,uint32_t v,unsigned n){for(unsigned i=0;i<n;i++)*o++=(uint8_t)(v>>(8*i));return o;}
+static const uint8_t *rb_get(const uint8_t *i,uint32_t *v,unsigned n){*v=0;for(unsigned k=0;k<n;k++)*v|=(uint32_t)i[k]<<(8*k);return i+n;}
+static void rb_fixed(const PSGContext *c,uint8_t out[SMS_RB_FIXED]){
+ const SN76489 *p=&c->s_sn;uint8_t *o=out;
+ for(unsigned i=0;i<3;i++)o=rb_put(o,p->tone_period[i],2);
+ for(unsigned i=0;i<3;i++)o=rb_put(o,(uint32_t)p->tone_counter[i],4);
+ for(unsigned i=0;i<3;i++)o=rb_put(o,p->tone_out[i],1);
+ for(unsigned i=0;i<4;i++)o=rb_put(o,p->vol[i],1);
+ o=rb_put(o,p->noise_ctrl,1);o=rb_put(o,(uint32_t)p->noise_counter,4);o=rb_put(o,p->lfsr,2);
+ o=rb_put(o,p->noise_out,1);o=rb_put(o,p->latch,1);o=rb_put(o,p->gg_stereo,1);
+ o=rb_put(o,(uint32_t)p->lpf_yL,4);o=rb_put(o,(uint32_t)p->lpf_prevL,4);
+ o=rb_put(o,(uint32_t)p->lpf_yR,4);o=rb_put(o,(uint32_t)p->lpf_prevR,4);
+ (void)rb_put(o,c->s_leftover_z80_cycles,4);
+}
+static size_t instance_rb_save(void *v,void *output,size_t capacity){
+ PSGContext *c=(PSGContext *)v;if(!c->s_inited)psg_init(c);
+ size_t pending=c->s_scratch_write-c->s_scratch_read,need=SMS_RB_FIXED+4u+pending*4u;
+ if(!output)return need;if(capacity<need)return 0;
+ uint8_t *o=(uint8_t *)output;rb_fixed(c,o);o=rb_put(o+SMS_RB_FIXED,(uint32_t)pending,4);
+ for(size_t i=0;i<pending*2;i++)o=rb_put(o,(uint16_t)c->s_scratch[c->s_scratch_read*2+i],2);
+ return need;
+}
+static int instance_rb_load(void *v,const void *input,size_t size){
+ if(!v||!input||size<SMS_RB_FIXED+4u)return 0;
+ PSGContext *candidate=(PSGContext *)malloc(sizeof *candidate);if(!candidate)return 0;
+ *candidate=*(PSGContext *)v;if(!candidate->s_inited)psg_init(candidate);
+ SN76489 *p=&candidate->s_sn;const uint8_t *i=(const uint8_t *)input;uint32_t x,pending;
+ for(unsigned k=0;k<3;k++){i=rb_get(i,&x,2);p->tone_period[k]=(uint16_t)x;}
+ for(unsigned k=0;k<3;k++){i=rb_get(i,&x,4);p->tone_counter[k]=(int32_t)x;}
+ for(unsigned k=0;k<3;k++){i=rb_get(i,&x,1);p->tone_out[k]=(uint8_t)x;}
+ for(unsigned k=0;k<4;k++){i=rb_get(i,&x,1);p->vol[k]=(uint8_t)x;}
+ i=rb_get(i,&x,1);p->noise_ctrl=(uint8_t)x;i=rb_get(i,&x,4);p->noise_counter=(int32_t)x;
+ i=rb_get(i,&x,2);p->lfsr=(uint16_t)x;i=rb_get(i,&x,1);p->noise_out=(uint8_t)x;
+ i=rb_get(i,&x,1);p->latch=(uint8_t)x;i=rb_get(i,&x,1);p->gg_stereo=(uint8_t)x;
+ i=rb_get(i,&x,4);p->lpf_yL=(int32_t)x;i=rb_get(i,&x,4);p->lpf_prevL=(int32_t)x;
+ i=rb_get(i,&x,4);p->lpf_yR=(int32_t)x;i=rb_get(i,&x,4);p->lpf_prevR=(int32_t)x;
+ i=rb_get(i,&x,4);candidate->s_leftover_z80_cycles=x;i=rb_get(i,&pending,4);
+ int ok=pending<=PSG_SCRATCH_FRAMES && size==SMS_RB_FIXED+4u+(size_t)pending*4u && valid_context(candidate);
+ if(ok){
+  for(size_t k=0;k<(size_t)pending*2;k++){i=rb_get(i,&x,2);candidate->s_scratch[k]=(int16_t)(uint16_t)x;}
+  candidate->s_scratch_read=0;candidate->s_scratch_write=pending;
+#ifndef SMS_PSG_REFERENCE
+  sn_prepare_mix(candidate,&candidate->s_sn);
+#endif
+  *(PSGContext *)v=*candidate;
+ }
+ free(candidate);return ok;
+}
+/* FNV-1a 64 over the canonical chip fields and clock remainder. Queued PCM
+ * is output, not chip state, and is excluded as in the Genesis profile. */
+static uint64_t instance_hash(void *v){
+ PSGContext *c=(PSGContext *)v;if(!c->s_inited)psg_init(c);
+ uint8_t fixed[SMS_RB_FIXED];rb_fixed(c,fixed);uint64_t h=0xcbf29ce484222325ull;
+ for(unsigned i=0;i<SMS_RB_FIXED;i++){h^=fixed[i];h*=0x100000001b3ull;}
+ return h;
+}
 static int instance_audition(void *c,unsigned m){(void)c;(void)m;return 0;}
 static size_t instance_peek(void *c,int16_t *f,int16_t *r,size_t n){(void)c;(void)f;(void)r;(void)n;return 0;}
 static void instance_clock_reset(void *v){psg_reset_leftover((PSGContext *)v);}
@@ -487,4 +548,4 @@ static int instance_dump(void *v,char *output,int capacity){
   p->vol[0],p->vol[1],p->vol[2],p->vol[3],p->noise_ctrl,p->lfsr,p->gg_stereo);
  return n>0&&n<capacity?n:0;
 }
-const ProfileOps sega_psg_sms_ops={instance_create,instance_destroy,instance_reset,instance_write,instance_advance,instance_available,instance_render,instance_stereo,instance_save,instance_load,instance_audition,instance_peek,NULL,instance_clock_reset,NULL,NULL,NULL,instance_dump};
+const ProfileOps sega_psg_sms_ops={instance_create,instance_destroy,instance_reset,instance_write,instance_advance,instance_available,instance_render,instance_stereo,instance_save,instance_load,instance_audition,instance_peek,NULL,instance_clock_reset,instance_rb_save,instance_rb_load,instance_hash,instance_dump};
